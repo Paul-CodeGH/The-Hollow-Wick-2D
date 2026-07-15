@@ -12,6 +12,8 @@ python3 -m http.server 8080
 
 Then open `http://localhost:8080`. The game performs no network requests and all art, code, audio synthesis, and save data are local.
 
+No package installation or build step is required. The source uses native browser ES modules.
+
 ## Controls
 
 - `WASD`: move
@@ -23,6 +25,16 @@ Then open `http://localhost:8080`. The game performs no network requests and all
 - `Escape`: pause
 
 Runs autosave to browser storage after cleared rooms, purchases, upgrades, and floor transitions.
+
+## Development
+
+Run the dependency-free test suite with:
+
+```sh
+npm test
+```
+
+Append `?debug=1` to the game URL to show FPS, seed, room and entity diagnostics, collision bounds, and hitboxes. See [ARCHITECTURE.md](ARCHITECTURE.md) for module ownership, state flow, save compatibility, deterministic debugging, and extension guidance.
 
 ## Content
 
