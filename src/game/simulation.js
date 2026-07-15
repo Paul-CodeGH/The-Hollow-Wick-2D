@@ -26,6 +26,8 @@ const EMPTY_INPUT = Object.freeze({
   aimX: VIEWPORT.width / 2,
   aimY: VIEWPORT.height / 2,
 });
+const ENEMY_WALL_CLEARANCE = 4;
+const ENEMY_SPAWN_SPACING = 8;
 
 export class GameSimulation {
   constructor(state) {
@@ -337,7 +339,11 @@ export class GameSimulation {
       }
       if (enemy.cooldown <= 0) {
         if (this.state.enemies.filter((candidate) => !candidate.dead).length < 12) {
-          this.spawnEnemy(Math.max(0, enemy.definitionIndex - 2), enemy.x + this.state.gameplayRandom.float(-55, 55), enemy.y + this.state.gameplayRandom.float(-55, 55));
+          this.spawnEnemy(
+            Math.max(0, enemy.definitionIndex - 2),
+            enemy.x + this.state.gameplayRandom.float(-55, 55),
+            enemy.y + this.state.gameplayRandom.float(-55, 55),
+          );
         } else {
           this.shootEnemy(enemy, 4, 190);
         }
@@ -376,8 +382,8 @@ export class GameSimulation {
       } else if (floor === 1) {
         this.shootEnemy(enemy, 5 + enemy.phase * 2, 210, 0.18);
         for (let index = 0; index < enemy.phase; index += 1) {
-          const position = this.findSpawnPosition();
-          this.spawnEnemy(3, position.x, position.y);
+          const position = this.findSpawnPosition(ENEMIES[3].size);
+          if (position) this.spawnEnemy(3, position.x, position.y);
         }
       } else if (floor === 2) {
         this.shootEnemy(enemy, 12, 150 + enemy.phase * 25);
@@ -444,8 +450,14 @@ export class GameSimulation {
     enemy.hitFlash = 0.22;
     if (source) {
       const angle = Math.atan2(enemy.y - source.y, enemy.x - source.x);
-      enemy.x += Math.cos(angle) * (source.knockback ?? 20);
-      enemy.y += Math.sin(angle) * (source.knockback ?? 20);
+      const knockback = source.knockback ?? 20;
+      moveCircle(
+        enemy,
+        Math.cos(angle) * knockback,
+        Math.sin(angle) * knockback,
+        ROOM,
+        this.state.obstacles,
+      );
       if (source.burn) enemy.burnTime = Math.max(enemy.burnTime, source.burn * 3);
       this.state.player.hitCount += 1;
       if (this.state.player.blastEvery && this.state.player.hitCount % this.state.player.blastEvery === 0) {
@@ -499,8 +511,8 @@ export class GameSimulation {
     const count = 4 + this.state.floor * 2 + this.state.gameplayRandom.int(0, 3) + (elite ? 2 : 0);
     for (let index = 0; index < count; index += 1) {
       const definitionIndex = this.enemyIndexForFloor();
-      const position = this.findSpawnPosition();
-      this.spawnEnemy(definitionIndex, position.x, position.y, elite && index < 2);
+      const position = this.findSpawnPosition(ENEMIES[definitionIndex].size);
+      if (position) this.spawnEnemy(definitionIndex, position.x, position.y, elite && index < 2);
     }
   }
 
@@ -510,25 +522,59 @@ export class GameSimulation {
     return this.state.gameplayRandom.int(start, end - 1);
   }
 
-  findSpawnPosition() {
-    for (let attempt = 0; attempt < 30; attempt += 1) {
+  isEnemyPositionClear(x, y, radius, minimumPlayerDistance = 0) {
+    const collisionRadius = radius + ENEMY_WALL_CLEARANCE;
+    const insideRoom = x - collisionRadius >= ROOM.x
+      && x + collisionRadius <= ROOM.x + ROOM.width
+      && y - collisionRadius >= ROOM.y
+      && y + collisionRadius <= ROOM.y + ROOM.height;
+    if (!insideRoom) return false;
+    if (distance({ x, y }, this.state.player) < minimumPlayerDistance) return false;
+    if (this.state.obstacles.some((obstacle) => circleIntersectsRectangle(x, y, collisionRadius, obstacle))) return false;
+    return !this.state.enemies.some((enemy) => (
+      !enemy.dead
+      && Math.hypot(enemy.x - x, enemy.y - y) < enemy.radius + radius + ENEMY_SPAWN_SPACING
+    ));
+  }
+
+  findSpawnPosition(radius, preferredCenter = null, minimumPlayerDistance = 260) {
+    const random = this.state.gameplayRandom;
+    for (let attempt = 0; attempt < 60; attempt += 1) {
       const point = {
-        x: this.state.gameplayRandom.float(ROOM.x + 60, ROOM.x + ROOM.width - 60),
-        y: this.state.gameplayRandom.float(ROOM.y + 60, ROOM.y + ROOM.height - 60),
+        x: preferredCenter
+          ? clamp(preferredCenter.x + random.float(-80, 80), ROOM.x + radius, ROOM.x + ROOM.width - radius)
+          : random.float(ROOM.x + radius + 24, ROOM.x + ROOM.width - radius - 24),
+        y: preferredCenter
+          ? clamp(preferredCenter.y + random.float(-80, 80), ROOM.y + radius, ROOM.y + ROOM.height - radius)
+          : random.float(ROOM.y + radius + 24, ROOM.y + ROOM.height - radius - 24),
       };
-      if (distance(point, this.state.player) > 260 && !this.state.obstacles.some((obstacle) => circleIntersectsRectangle(point.x, point.y, 35, obstacle))) return point;
+      if (this.isEnemyPositionClear(point.x, point.y, radius, minimumPlayerDistance)) return point;
     }
-    return { x: 250, y: 180 };
+
+    const step = Math.max(48, radius * 2 + ENEMY_SPAWN_SPACING);
+    for (const playerDistance of [minimumPlayerDistance, 80]) {
+      for (let y = ROOM.y + radius + 24; y <= ROOM.y + ROOM.height - radius - 24; y += step) {
+        for (let x = ROOM.x + radius + 24; x <= ROOM.x + ROOM.width - radius - 24; x += step) {
+          if (this.isEnemyPositionClear(x, y, radius, playerDistance)) return { x, y };
+        }
+      }
+    }
+    return null;
   }
 
   spawnEnemy(definitionIndex, x, y, elite = false) {
     const definition = ENEMIES[definitionIndex];
+    let position = { x, y };
+    if (!this.isEnemyPositionClear(position.x, position.y, definition.size)) {
+      position = this.findSpawnPosition(definition.size, position, 80);
+    }
+    if (!position) return null;
     const health = definition.hp * (1 + this.state.floor * 0.22) * (elite ? 1.8 : 1);
-    this.state.enemies.push({
+    const enemy = {
       id: this.nextEntityId++,
       definitionIndex,
-      x,
-      y,
+      x: position.x,
+      y: position.y,
       radius: definition.size,
       health,
       maxHealth: health,
@@ -550,7 +596,9 @@ export class GameSimulation {
       dead: false,
       deathTime: 0,
       hitFlash: 0,
-    });
+    };
+    this.state.enemies.push(enemy);
+    return enemy;
   }
 
   spawnBoss() {
